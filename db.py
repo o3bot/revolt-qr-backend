@@ -38,6 +38,15 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS locations (
+                machine_id TEXT PRIMARY KEY,
+                venue_name TEXT NOT NULL,
+                rev_share_pct REAL NOT NULL DEFAULT 0.0
+            )
+            """
+        )
         conn.commit()
 
 
@@ -59,6 +68,15 @@ def create_rental_record(rental: Dict[str, Any]) -> None:
                 rental["deposit_hold_cents"],
                 rental["stripe_payment_intent_id"],
             ),
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS locations (
+                machine_id TEXT PRIMARY KEY,
+                venue_name TEXT NOT NULL,
+                rev_share_pct REAL NOT NULL DEFAULT 0.0
+            )
+            """
         )
         conn.commit()
 
@@ -108,6 +126,15 @@ def close_rental_record(
                 rental_id,
             ),
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS locations (
+                machine_id TEXT PRIMARY KEY,
+                venue_name TEXT NOT NULL,
+                rev_share_pct REAL NOT NULL DEFAULT 0.0
+            )
+            """
+        )
         conn.commit()
 
 
@@ -118,3 +145,24 @@ def list_rentals(limit: int = 100) -> List[Dict[str, Any]]:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def upsert_location(machine_id: str, venue_name: str, rev_share_pct: float = 0.0) -> None:
+    with _conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO locations (machine_id, venue_name, rev_share_pct)
+            VALUES (?, ?, ?)
+            ON CONFLICT(machine_id) DO UPDATE SET
+                venue_name = excluded.venue_name,
+                rev_share_pct = excluded.rev_share_pct
+            """,
+            (machine_id.strip(), venue_name.strip(), float(rev_share_pct)),
+        )
+        conn.commit()
+
+
+def list_locations() -> Dict[str, Dict[str, Any]]:
+    with _conn() as conn:
+        rows = conn.execute("SELECT * FROM locations ORDER BY venue_name ASC").fetchall()
+        return {r["machine_id"]: dict(r) for r in rows}

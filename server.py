@@ -138,6 +138,12 @@ class ConfirmEjectBody(BaseModel):
     payment_intent_id: str
 
 
+class AddLocationBody(BaseModel):
+    machine_id: str
+    venue_name: str
+    rev_share_pct: float = 0.0
+
+
 @app.get("/", response_class=HTMLResponse)
 async def root():
     return '<meta http-equiv="refresh" content="0; url=/rent/RV-ST01" />'
@@ -448,6 +454,23 @@ async def export_rentals_csv():
     )
 
 
+@app.post("/api/admin/locations")
+async def admin_add_location(body: AddLocationBody):
+    mid = body.machine_id.strip()
+    if not mid or not body.venue_name.strip():
+        raise HTTPException(status_code=400, detail="Machine ID and Venue Name are required")
+    db.upsert_location(mid, body.venue_name, body.rev_share_pct)
+    if mid not in manager.cabinets:
+        cab = manager.register_simulated_station(mid)
+        cab.simulated = False
+        cab.online = False
+        for s in cab.slots.values():
+            s["present"] = False
+            s["level"] = 0
+            s["battery_id"] = ""
+    return {"ok": True, "machine_id": mid, "venue_name": body.venue_name}
+
+
 @app.get("/api/status")
 async def api_status():
     now = time.time()
@@ -516,7 +539,17 @@ async def fliers_gallery():
 
 @app.get("/admin", response_class=HTMLResponse)
 async def admin_dashboard():
-    all_rentals = db.list_rentals(limit=50)
+    all_rentals = db.list_rentals(limit=500)
+    locations = db.list_locations()
+    for mid in locations:
+        if mid not in manager.cabinets:
+            cab = manager.register_simulated_station(mid)
+            cab.simulated = False
+            cab.online = False
+            for s in cab.slots.values():
+                s["present"] = False
+                s["level"] = 0
+                s["battery_id"] = ""
     online_count = sum(1 for c in manager.cabinets.values() if c.online)
     ready_bats = sum(len(c.available_slots(60)) for c in manager.cabinets.values())
     active_count = sum(1 for r in all_rentals if r["status"] == "active")
@@ -549,12 +582,18 @@ async def admin_dashboard():
               {btn}
             </div>"""
 
+        loc = locations.get(mid)
+        title_html = (
+            f'<strong style="font-size:17px">{loc["venue_name"]}</strong> '
+            f'<span class="muted">({mid} • {loc["rev_share_pct"]:g}% rev)</span>'
+            if loc else f'<strong style="font-size:17px">{mid}</strong>'
+        )
         station_cards += f"""
         <div class="station-card">
           <div class="station-head">
             <div>
               <span class="dot" style="background:{dot}"></span>
-              <strong style="font-size:17px">{mid}</strong>
+              {title_html}
               <span class="pill">{tag}</span>
             </div>
             <div class="actions">
@@ -619,7 +658,8 @@ async def admin_dashboard():
 <body>
   <div class="top">
     <h1>RE<span>+</span>VOLT Fleet Dashboard</h1>
-    <div style="display:flex;gap:10px;">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <button class="btn-primary" style="border:none;cursor:pointer;" onclick="addLocation()">+ Add Location</button>
       <a class="btn-primary" href="/fliers">🖼️ QR Fliers</a>
       <a class="btn-primary" href="/admin/export.csv">⬇ Export CSV</a>
     </div>
@@ -642,6 +682,19 @@ async def admin_dashboard():
     async function refreshCab(mid) {{ await fetch('/api/admin/refresh/' + mid, {{ method: 'POST' }}); setTimeout(() => location.reload(), 800); }}
     async function popAll(mid) {{ if (confirm('Pop ALL 8 batteries on ' + mid + '?')) {{ await fetch('/api/admin/pop-all/' + mid, {{ method: 'POST' }}); location.reload(); }} }}
     async function restartStation(mid) {{ if (confirm('Remote restart ' + mid + '?')) {{ await fetch('/api/admin/restart/' + mid, {{ method: 'POST' }}); alert('Restart sent!'); }} }}
+    async function addLocation() {{
+      const machine_id = prompt('Enter Station Machine ID (e.g. WSHP161794793700):');
+      if (!machine_id) return;
+      const venue_name = prompt('Enter Venue Name (e.g. Bombshells, Fabians, EoS):');
+      if (!venue_name) return;
+      const rev = prompt('Venue Revenue Share % (enter 0 if none):', '0') || '0';
+      await fetch('/api/admin/locations', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ machine_id, venue_name, rev_share_pct: parseFloat(rev) || 0 }})
+      }});
+      location.reload();
+    }}
   </script>
 </body>
 </html>"""
