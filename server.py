@@ -22,6 +22,7 @@ from typing import Any, Dict
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import db
@@ -128,6 +129,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="RE+Volt QR Checkout & Cabinet Server", lifespan=lifespan)
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+if os.path.isdir(STATIC_DIR):
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 class ConfirmEjectBody(BaseModel):
@@ -444,6 +448,56 @@ async def export_rentals_csv():
     )
 
 
+@app.get("/fliers", response_class=HTMLResponse)
+async def fliers_gallery():
+    posters = [
+        ("Neon Club Dark", "poster-1-neon-club-QR.jpg"),
+        ("Clean Minimal VIP", "poster-2-minimal-vip-QR.jpg"),
+        ("High-Contrast Bright Green", "poster-3-high-contrast-QR.jpg"),
+    ]
+    cards = "".join(
+        f"""<div class="card">
+          <img src="/static/posters/{fn}" alt="{title}" />
+          <div class="meta">
+            <strong>{title}</strong>
+            <div class="btns">
+              <a href="/static/posters/{fn}" target="_blank">Full Screen</a>
+              <a href="/static/posters/{fn}" download="{fn}">⬇ Download</a>
+            </div>
+          </div>
+        </div>"""
+        for title, fn in posters
+    )
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RE+Volt QR Fliers &amp; Screen Displays</title>
+  <style>
+    body {{ font-family: -apple-system, sans-serif; background: #050f0a; color: #f3f8f5; padding: 24px; max-width: 1120px; margin: 0 auto; }}
+    .top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 22px; }}
+    h1 span {{ color: #22e56c; }}
+    .back {{ background: #163323; color: #22e56c; padding: 8px 14px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 13px; }}
+    .grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }}
+    .card {{ background: #0c1f15; border: 1px solid #1b3d2a; border-radius: 16px; overflow: hidden; }}
+    .card img {{ width: 100%; display: block; }}
+    .meta {{ padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }}
+    .btns {{ display: flex; gap: 8px; }}
+    .btns a {{ flex: 1; text-align: center; background: #22e56c; color: #051c0e; padding: 8px; border-radius: 8px; font-weight: 800; text-decoration: none; font-size: 13px; }}
+    @media (max-width: 780px) {{ .grid {{ grid-template-columns: 1fr; }} }}
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h1>RE<span>+</span>VOLT QR Fliers (1080×1920)</h1>
+    <a class="back" href="/admin">← Back to Fleet Dashboard</a>
+  </div>
+  <div class="grid">{cards}</div>
+</body>
+</html>"""
+
+
 @app.get("/admin", response_class=HTMLResponse)
 async def admin_dashboard():
     all_rentals = db.list_rentals(limit=50)
@@ -544,7 +598,10 @@ async def admin_dashboard():
 <body>
   <div class="top">
     <h1>RE<span>+</span>VOLT Fleet Dashboard</h1>
-    <a class="btn-primary" href="/admin/export.csv">⬇ Export CSV</a>
+    <div style="display:flex;gap:10px;">
+      <a class="btn-primary" href="/fliers">🖼️ QR Fliers</a>
+      <a class="btn-primary" href="/admin/export.csv">⬇ Export CSV</a>
+    </div>
   </div>
   <div class="kpis">
     <div class="kpi"><small>Stations Online</small><strong>{online_count} / {len(manager.cabinets)}</strong></div>
