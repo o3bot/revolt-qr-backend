@@ -403,6 +403,19 @@ async def admin_restart(station_id: str):
     return {"ok": True, "command": cmd}
 
 
+@app.post("/api/admin/refresh/{station_id}")
+async def admin_refresh(station_id: str):
+    cab = manager.cabinets.get(station_id)
+    if not cab:
+        raise HTTPException(status_code=404, detail="Station not found")
+    if cab.simulated:
+        return {"ok": True, "simulated": True}
+    sent = await manager.send_binary(station_id, 0x64, b"")
+    if not sent:
+        raise HTTPException(status_code=502, detail="Station offline")
+    return {"ok": True}
+
+
 @app.get("/admin/export.csv", response_class=PlainTextResponse)
 async def export_rentals_csv():
     buf = io.StringIO()
@@ -433,80 +446,124 @@ async def export_rentals_csv():
 
 @app.get("/admin", response_class=HTMLResponse)
 async def admin_dashboard():
-    rows = ""
-    for mid, cab in manager.cabinets.items():
-        for slot, info in sorted(cab.slots.items()):
-            status = "🟢 In Slot (100%)" if info["present"] else "🟠 Rented Out"
-            action = (
-                f'<button onclick="simReturn(\'{mid}\',\'{slot}\')">Simulate Return (I:66)</button>'
-                if not info["present"]
-                else f'<button onclick="forceEject(\'{mid}\',\'{slot}\')">Force Eject (I:80)</button>'
-            )
-            rows += f"<tr><td>{mid}</td><td>Slot {slot}</td><td>{info['battery_id']}</td><td>{status}</td><td>{action}</td></tr>"
+    all_rentals = db.list_rentals(limit=50)
+    online_count = sum(1 for c in manager.cabinets.values() if c.online)
+    ready_bats = sum(len(c.available_slots(60)) for c in manager.cabinets.values())
+    active_count = sum(1 for r in all_rentals if r["status"] == "active")
+    total_rev = sum((r["final_fee_cents"] or 0) for r in all_rentals if r["stripe_captured"]) / 100.0
 
-    all_rentals = db.list_rentals(limit=30)
+    station_cards = ""
+    for mid, cab in manager.cabinets.items():
+        tag = "SIM" if cab.simulated else ("ONLINE" if cab.online else "OFFLINE")
+        dot = "#22e56c" if cab.online else "#ef4444"
+        slots_html = ""
+        for slot, info in sorted(cab.slots.items()):
+            lvl = info["level"] if info["present"] else 0
+            bat_lbl = info["battery_id"][-6:] if info["battery_id"] else "Empty"
+            btn = (
+                f'<button class="sm" onclick="forceEject(\'{mid}\',\'{slot}\')">Eject</button>'
+                if info["present"]
+                else (
+                    f'<button class="sm warn" onclick="simReturn(\'{mid}\',\'{slot}\')">Return</button>'
+                    if cab.simulated else '<span class="muted">Out</span>'
+                )
+            )
+            slots_html += f"""
+            <div class="slot {'in' if info['present'] else 'out'}">
+              <div class="slot-top"><b>S{slot}</b><span>{lvl}%</span></div>
+              <div class="bat-id">{bat_lbl}</div>
+              {btn}
+            </div>"""
+
+        station_cards += f"""
+        <div class="station-card">
+          <div class="station-head">
+            <div>
+              <span class="dot" style="background:{dot}"></span>
+              <strong style="font-size:17px">{mid}</strong>
+              <span class="pill">{tag}</span>
+            </div>
+            <div class="actions">
+              <a class="sm-link" href="/rent/{mid}" target="_blank">QR Page</a>
+              <button class="sm" onclick="refreshCab('{mid}')">↻ Refresh</button>
+              <button class="sm" onclick="popAll('{mid}')">Pop All</button>
+              <button class="sm" onclick="restartStation('{mid}')">Restart</button>
+            </div>
+          </div>
+          <div class="slot-grid">{slots_html}</div>
+        </div>"""
+
     history_rows = "".join(
-        f"<tr><td>{r['station_id']}</td><td>{r['battery_id']}</td><td>{r['status']}</td>"
-        f"<td>${(r['final_fee_cents'] or 0)/100:.2f}</td>"
-        f"<td>{'✅ Captured' if r['stripe_captured'] else (r['stripe_error'] or 'Active Hold')}</td>"
-        f"<td><code>{r['stripe_payment_intent_id']}</code></td></tr>"
-        for r in all_rentals
-    ) or "<tr><td colspan='6'>No rentals recorded in rentals.db yet</td></tr>"
+        f"<tr>"
+        f"<td>{datetime.fromtimestamp(r['started_at']).strftime('%m/%d %I:%M%p')}</td>"
+        f"<td>{r['station_id']}</td>"
+        f"<td><code>{r['battery_id']}</code></td>"
+        f"<td>{r['status']}</td>"
+        f"<td><b>${(r['final_fee_cents'] or 0)/100:.2f}</b></td>"
+        f"<td>{'✅' if r['stripe_captured'] else '⏳'}</td>"
+        f"</tr>"
+        for r in all_rentals[:20]
+    ) or "<tr><td colspan='6' class='muted'>No rentals yet</td></tr>"
 
     return f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8" />
-  <title>RE+Volt Operator Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RE+Volt Fleet Dashboard</title>
   <style>
-    body {{ font-family: -apple-system, sans-serif; background: #050f0a; color: #f3f8f5; padding: 32px; max-width: 1020px; margin: 0 auto; }}
-    h1 span {{ color: #22e56c; }}
-    .bar {{ display: flex; gap: 16px; align-items: center; margin-bottom: 20px; }}
-    .btn-link {{ background: #22e56c; color: #051c0e; padding: 8px 14px; border-radius: 8px; font-weight: 800; text-decoration: none; font-size: 14px; }}
-    table {{ width: 100%; border-collapse: collapse; margin: 14px 0 32px; background: #0c1f15; border-radius: 12px; overflow: hidden; }}
-    th, td {{ padding: 12px 14px; border-bottom: 1px solid #1b3d2a; text-align: left; font-size: 14px; }}
-    th {{ color: #22e56c; }}
-    button {{ background: #22e56c; color: #051c0e; border: none; padding: 6px 12px; border-radius: 6px; font-weight: 700; cursor: pointer; }}
-    a {{ color: #22e56c; }}
+    * {{ box-sizing: border-box; }}
+    body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #050f0a; color: #f3f8f5; padding: 24px; max-width: 1080px; margin: 0 auto; }}
+    .top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 22px; flex-wrap: wrap; gap: 12px; }}
+    h1 {{ margin: 0; font-size: 24px; }} h1 span {{ color: #22e56c; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 24px; }}
+    .kpi {{ background: #0c1f15; border: 1px solid #1b3d2a; border-radius: 14px; padding: 16px; }}
+    .kpi small {{ color: #8fa899; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }}
+    .kpi strong {{ display: block; font-size: 26px; color: #22e56c; margin-top: 4px; }}
+    .station-card {{ background: #0c1f15; border: 1px solid #1b3d2a; border-radius: 16px; padding: 18px; margin-bottom: 20px; }}
+    .station-head {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }}
+    .dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }}
+    .pill {{ font-size: 11px; background: rgba(34,229,108,0.16); color: #22e56c; padding: 3px 8px; border-radius: 999px; margin-left: 8px; font-weight: 700; }}
+    .actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    .slot-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }}
+    .slot {{ background: #07140d; border: 1px solid #1b3d2a; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }}
+    .slot.out {{ border-color: #6b4c14; opacity: 0.85; }}
+    .slot-top {{ display: flex; justify-content: space-between; font-size: 13px; color: #22e56c; }}
+    .bat-id {{ font-size: 12px; color: #9eb5a7; font-family: monospace; }}
+    button.sm, .sm-link {{ background: #163323; color: #f3f8f5; border: 1px solid #24543a; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer; text-decoration: none; }}
+    button.sm:hover, .sm-link:hover {{ border-color: #22e56c; color: #22e56c; }}
+    button.warn {{ background: #3b2a0c; border-color: #d97706; color: #fbbf24; }}
+    .btn-primary {{ background: #22e56c; color: #051c0e; padding: 9px 14px; border-radius: 9px; font-weight: 800; text-decoration: none; font-size: 13px; }}
+    table {{ width: 100%; border-collapse: collapse; background: #0c1f15; border: 1px solid #1b3d2a; border-radius: 14px; overflow: hidden; }}
+    th, td {{ padding: 10px 14px; border-bottom: 1px solid #153122; text-align: left; font-size: 13px; }}
+    th {{ color: #8fa899; font-weight: 700; text-transform: uppercase; font-size: 11px; }}
+    .muted {{ color: #7e9688; font-size: 12px; }}
+    @media (max-width: 720px) {{ .kpis, .slot-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
   </style>
 </head>
 <body>
-  <h1>RE<span>+</span>VOLT Operator Dashboard</h1>
-  <div class="bar">
-    <a class="btn-link" href="/rent/RV-ST01">Open Mobile Guest Checkout →</a>
-    <a class="btn-link" href="/admin/export.csv">⬇ Download Rentals CSV</a>
-    <button onclick="popAll('RV-ST01')">⚡ Pop All 8 (I:81)</button>
-    <button onclick="restartStation('RV-ST01')">🔄 Restart Station (I:67)</button>
+  <div class="top">
+    <h1>RE<span>+</span>VOLT Fleet Dashboard</h1>
+    <a class="btn-primary" href="/admin/export.csv">⬇ Export CSV</a>
   </div>
-  <h3>Live 8-Slot Cabinet Status</h3>
+  <div class="kpis">
+    <div class="kpi"><small>Stations Online</small><strong>{online_count} / {len(manager.cabinets)}</strong></div>
+    <div class="kpi"><small>Batteries Ready</small><strong>{ready_bats}</strong></div>
+    <div class="kpi"><small>Active Rentals</small><strong>{active_count}</strong></div>
+    <div class="kpi"><small>Captured Revenue</small><strong>${total_rev:.2f}</strong></div>
+  </div>
+  {station_cards}
+  <h3 style="margin: 22px 0 10px; font-size: 15px; color: #9eb5a7;">Recent Rentals</h3>
   <table>
-    <tr><th>Station</th><th>Slot</th><th>Battery ID</th><th>Status</th><th>Test Action</th></tr>
-    {rows}
-  </table>
-  <h3>Rental History (SQLite — rentals.db)</h3>
-  <table>
-    <tr><th>Station</th><th>Battery ID</th><th>Status</th><th>Fee</th><th>Stripe</th><th>PaymentIntent</th></tr>
+    <tr><th>Time</th><th>Station</th><th>Battery</th><th>Status</th><th>Fee</th><th>Paid</th></tr>
     {history_rows}
   </table>
   <script>
-    async function simReturn(mid, slot) {{
-      await fetch('/api/simulate-return/' + mid + '/' + slot, {{ method: 'POST' }});
-      location.reload();
-    }}
-    async function forceEject(mid, slot) {{
-      await fetch('/api/admin/force-eject/' + mid + '/' + slot, {{ method: 'POST' }});
-      location.reload();
-    }}
-    async function popAll(mid) {{
-      if (!confirm('Pop ALL 8 batteries on ' + mid + '?')) return;
-      await fetch('/api/admin/pop-all/' + mid, {{ method: 'POST' }});
-      location.reload();
-    }}
-    async function restartStation(mid) {{
-      if (!confirm('Remote restart ' + mid + '?')) return;
-      await fetch('/api/admin/restart/' + mid, {{ method: 'POST' }});
-      alert('Restart command (I:67) sent!');
-    }}
+    async function simReturn(mid, slot) {{ await fetch('/api/simulate-return/' + mid + '/' + slot, {{ method: 'POST' }}); location.reload(); }}
+    async function forceEject(mid, slot) {{ await fetch('/api/admin/force-eject/' + mid + '/' + slot, {{ method: 'POST' }}); location.reload(); }}
+    async function refreshCab(mid) {{ await fetch('/api/admin/refresh/' + mid, {{ method: 'POST' }}); setTimeout(() => location.reload(), 800); }}
+    async function popAll(mid) {{ if (confirm('Pop ALL 8 batteries on ' + mid + '?')) {{ await fetch('/api/admin/pop-all/' + mid, {{ method: 'POST' }}); location.reload(); }} }}
+    async function restartStation(mid) {{ if (confirm('Remote restart ' + mid + '?')) {{ await fetch('/api/admin/restart/' + mid, {{ method: 'POST' }}); alert('Restart sent!'); }} }}
   </script>
 </body>
 </html>"""
