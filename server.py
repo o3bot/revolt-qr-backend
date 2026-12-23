@@ -448,6 +448,22 @@ async def export_rentals_csv():
     )
 
 
+@app.get("/api/status")
+async def api_status():
+    now = time.time()
+    return {
+        "stations": {
+            mid: {
+                "online": cab.online,
+                "simulated": cab.simulated,
+                "seconds_ago": int(max(0, now - cab.last_seen)),
+                "ready_batteries": len(cab.available_slots(60)),
+            }
+            for mid, cab in manager.cabinets.items()
+        }
+    }
+
+
 @app.get("/fliers", response_class=HTMLResponse)
 async def fliers_gallery():
     posters = [
@@ -507,9 +523,13 @@ async def admin_dashboard():
     total_rev = sum((r["final_fee_cents"] or 0) for r in all_rentals if r["stripe_captured"]) / 100.0
 
     station_cards = ""
+    now_ts = time.time()
     for mid, cab in manager.cabinets.items():
-        tag = "SIM" if cab.simulated else ("ONLINE" if cab.online else "OFFLINE")
-        dot = "#22e56c" if cab.online else "#ef4444"
+        ago = int(max(0, now_ts - cab.last_seen))
+        ago_str = f"{ago}s ago" if ago < 60 else f"{ago // 60}m ago"
+        is_online = cab.online and (cab.simulated or ago < 120)
+        tag = "SIM" if cab.simulated else (f"ONLINE • {ago_str}" if is_online else f"OFFLINE • {ago_str}")
+        dot = "#22e56c" if is_online else "#ef4444"
         slots_html = ""
         for slot, info in sorted(cab.slots.items()):
             lvl = info["level"] if info["present"] else 0
@@ -565,6 +585,7 @@ async def admin_dashboard():
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RE+Volt Fleet Dashboard</title>
+  <meta http-equiv="refresh" content="15" />
   <style>
     * {{ box-sizing: border-box; }}
     body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #050f0a; color: #f3f8f5; padding: 24px; max-width: 1080px; margin: 0 auto; }}
