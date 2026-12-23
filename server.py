@@ -365,6 +365,44 @@ async def simulate_return(station_id: str, slot: str):
     return res
 
 
+@app.post("/api/admin/force-eject/{station_id}/{slot}")
+async def admin_force_eject(station_id: str, slot: str):
+    res = await manager.eject_battery(station_id, slot.zfill(2), force=True)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error"))
+    return res
+
+
+@app.post("/api/admin/pop-all/{station_id}")
+async def admin_pop_all(station_id: str):
+    cab = manager.cabinets.get(station_id)
+    if not cab:
+        raise HTTPException(status_code=404, detail="Station not found")
+    cmd = {"I": 81, "E": station_id}
+    if cab.simulated:
+        for s in cab.slots.values():
+            s["present"] = False
+        return {"ok": True, "simulated": True, "command": cmd}
+    sent = await manager.send_command(station_id, cmd)
+    if not sent:
+        raise HTTPException(status_code=502, detail="Station offline")
+    return {"ok": True, "command": cmd}
+
+
+@app.post("/api/admin/restart/{station_id}")
+async def admin_restart(station_id: str):
+    cab = manager.cabinets.get(station_id)
+    if not cab:
+        raise HTTPException(status_code=404, detail="Station not found")
+    cmd = {"I": 67, "E": station_id}
+    if cab.simulated:
+        return {"ok": True, "simulated": True, "command": cmd}
+    sent = await manager.send_command(station_id, cmd)
+    if not sent:
+        raise HTTPException(status_code=502, detail="Station offline")
+    return {"ok": True, "command": cmd}
+
+
 @app.get("/admin/export.csv", response_class=PlainTextResponse)
 async def export_rentals_csv():
     buf = io.StringIO()
@@ -402,7 +440,7 @@ async def admin_dashboard():
             action = (
                 f'<button onclick="simReturn(\'{mid}\',\'{slot}\')">Simulate Return (I:66)</button>'
                 if not info["present"]
-                else "Ready"
+                else f'<button onclick="forceEject(\'{mid}\',\'{slot}\')">Force Eject (I:80)</button>'
             )
             rows += f"<tr><td>{mid}</td><td>Slot {slot}</td><td>{info['battery_id']}</td><td>{status}</td><td>{action}</td></tr>"
 
@@ -437,6 +475,8 @@ async def admin_dashboard():
   <div class="bar">
     <a class="btn-link" href="/rent/RV-ST01">Open Mobile Guest Checkout →</a>
     <a class="btn-link" href="/admin/export.csv">⬇ Download Rentals CSV</a>
+    <button onclick="popAll('RV-ST01')">⚡ Pop All 8 (I:81)</button>
+    <button onclick="restartStation('RV-ST01')">🔄 Restart Station (I:67)</button>
   </div>
   <h3>Live 8-Slot Cabinet Status</h3>
   <table>
@@ -452,6 +492,20 @@ async def admin_dashboard():
     async function simReturn(mid, slot) {{
       await fetch('/api/simulate-return/' + mid + '/' + slot, {{ method: 'POST' }});
       location.reload();
+    }}
+    async function forceEject(mid, slot) {{
+      await fetch('/api/admin/force-eject/' + mid + '/' + slot, {{ method: 'POST' }});
+      location.reload();
+    }}
+    async function popAll(mid) {{
+      if (!confirm('Pop ALL 8 batteries on ' + mid + '?')) return;
+      await fetch('/api/admin/pop-all/' + mid, {{ method: 'POST' }});
+      location.reload();
+    }}
+    async function restartStation(mid) {{
+      if (!confirm('Remote restart ' + mid + '?')) return;
+      await fetch('/api/admin/restart/' + mid, {{ method: 'POST' }});
+      alert('Restart command (I:67) sent!');
     }}
   </script>
 </body>
