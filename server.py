@@ -571,9 +571,9 @@ async def api_status():
 @app.get("/fliers", response_class=HTMLResponse)
 async def fliers_gallery():
     posters = [
+        ("Houston VIP Luxury Glass", "poster-vip-luxury-QR.jpg"),
+        ("Bold 1% → 100% Streetwear", "poster-streetwear-100pct-QR.jpg"),
         ("Neon Club Dark", "poster-1-neon-club-QR.jpg"),
-        ("Clean Minimal VIP", "poster-2-minimal-vip-QR.jpg"),
-        ("High-Contrast Bright Green", "poster-3-high-contrast-QR.jpg"),
     ]
     cards = "".join(
         f"""<div class="card">
