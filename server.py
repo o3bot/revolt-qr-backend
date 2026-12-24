@@ -844,24 +844,27 @@ async def admin_dashboard(loc_filter: str = "all", _=Depends(require_admin)):
             f'<span class="muted">({html.escape(mid)} • {loc["rev_share_pct"]:g}% rev)</span>'
             if loc else f'<strong style="font-size:17px">{html.escape(mid)}</strong>'
         )
+        ready_c = len(cab.available_slots(60))
+        open_attr = "open" if len(manager.cabinets) == 1 else ""
         station_cards += f"""
-        <div class="station-card" style="{'opacity:0.55;' if not is_enabled else ''}">
-          <div class="station-head">
+        <details class="station-card" {open_attr} style="{'opacity:0.55;' if not is_enabled else ''}">
+          <summary class="station-head" style="cursor:pointer;list-style:none;">
             <div>
               <span class="dot" style="background:{dot}"></span>
               {title_html}
+              <span class="pill">{ready_c}/8 Ready</span>
               <span class="pill">{tag}</span>
             </div>
-            <div class="actions">
+            <div class="actions" onclick="event.stopPropagation();">
               <button class="sm" onclick="toggleLoc('{mid}')">{toggle_lbl}</button>
               <a class="sm-link" href="/rent/{mid}" target="_blank">QR Page</a>
               <button class="sm" onclick="refreshCab('{mid}')">↻ Refresh</button>
               <button class="sm" onclick="popAll('{mid}')">Pop All</button>
               <button class="sm" onclick="restartStation('{mid}')">Restart</button>
             </div>
-          </div>
-          <div class="slot-grid">{slots_html}</div>
-        </div>"""
+          </summary>
+          <div class="slot-grid" style="margin-top:14px;">{slots_html}</div>
+        </details>"""
 
     history_rows = "".join(
         f"<tr>"
