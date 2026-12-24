@@ -144,6 +144,19 @@ class AddLocationBody(BaseModel):
     rev_share_pct: float = 0.0
 
 
+class DispatchLeadBody(BaseModel):
+    customer_name: str
+    phone: str
+    location_text: str
+    vehicle: str
+    service_type: str = "EV Emergency Boost ($99)"
+    notes: str = ""
+
+
+class DispatchStatusBody(BaseModel):
+    status: str
+
+
 @app.get("/", response_class=HTMLResponse)
 async def root():
     return '<meta http-equiv="refresh" content="0; url=/rent/RV-ST01" />'
@@ -471,6 +484,36 @@ async def admin_add_location(body: AddLocationBody):
     return {"ok": True, "machine_id": mid, "venue_name": body.venue_name}
 
 
+@app.post("/api/admin/locations/{machine_id}/toggle")
+async def admin_toggle_location(machine_id: str):
+    new_val = db.toggle_location_enabled(machine_id)
+    return {"ok": True, "machine_id": machine_id, "enabled": bool(new_val)}
+
+
+@app.post("/api/dispatch/leads")
+async def create_dispatch_lead_api(body: DispatchLeadBody):
+    lead = {
+        "lead_id": uuid.uuid4().hex[:8],
+        "created_at": time.time(),
+        "customer_name": body.customer_name.strip(),
+        "phone": body.phone.strip(),
+        "location_text": body.location_text.strip(),
+        "vehicle": body.vehicle.strip(),
+        "service_type": body.service_type.strip(),
+        "notes": body.notes.strip(),
+    }
+    db.create_dispatch_lead(lead)
+    return {"ok": True, **lead}
+
+
+@app.post("/api/dispatch/leads/{lead_id}/status")
+async def update_dispatch_status_api(lead_id: str, body: DispatchStatusBody):
+    if body.status not in {"new", "en_route", "completed", "cancelled"}:
+        raise HTTPException(status_code=400, detail="Invalid status")
+    db.update_dispatch_status(lead_id, body.status)
+    return {"ok": True, "lead_id": lead_id, "status": body.status}
+
+
 @app.get("/api/status")
 async def api_status():
     now = time.time()
@@ -537,8 +580,166 @@ async def fliers_gallery():
 </html>"""
 
 
+@app.get("/roadside-request", response_class=HTMLResponse)
+async def roadside_request_page():
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RE+Volt Roadside — Request Mobile EV Charge or Jump-Start</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, sans-serif; background: #050f0a; color: #f3f8f5; display: flex; justify-content: center; padding: 24px 16px; min-height: 100vh; }
+    .card { width: 100%; max-width: 460px; background: #0c1f15; border: 1px solid #1b3d2a; border-radius: 22px; padding: 28px 24px; height: fit-content; }
+    h1 { text-align: center; margin: 0 0 6px; font-size: 26px; } h1 span { color: #22e56c; }
+    p.sub { text-align: center; color: #9eb5a7; font-size: 14px; margin: 0 0 22px; }
+    label { display: block; font-size: 12px; font-weight: 700; color: #9eb5a7; margin: 12px 0 5px; text-transform: uppercase; }
+    input, select, textarea { width: 100%; box-sizing: border-box; background: #07140d; border: 1px solid #1b3d2a; color: #f3f8f5; padding: 12px; border-radius: 10px; font-size: 15px; }
+    button { width: 100%; margin-top: 20px; padding: 15px; border: none; border-radius: 12px; background: #22e56c; color: #051c0e; font-size: 16px; font-weight: 900; cursor: pointer; }
+    #ok { display: none; margin-top: 16px; padding: 14px; border-radius: 12px; background: rgba(34,229,108,0.14); border: 1px solid #22e56c; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>RE<span>+</span>VOLT ROADSIDE</h1>
+    <p class="sub">Houston Mobile EV Emergency Charge &amp; 12V Jump-Starts</p>
+    <form id="f" onsubmit="submitLead(event)">
+      <label>Your Name</label><input id="name" required placeholder="e.g. Alex Rivera" />
+      <label>Phone Number (for ETA text/call)</label><input id="phone" required placeholder="(832) 555-0199" />
+      <label>Location / Address / Parking Garage</label><input id="loc" required placeholder="e.g. Bombshells I-45 parking lot, Row B" />
+      <label>Vehicle Make &amp; Model</label><input id="veh" required placeholder="e.g. Tesla Model 3 / Ford F-150" />
+      <label>Service Needed</label>
+      <select id="svc">
+        <option>EV Emergency Boost ($99 — 15-25 mi range)</option>
+        <option>12V Car Battery Jump-Start ($65)</option>
+        <option>Late-Night Venue Lot Priority Rescue (+$25)</option>
+      </select>
+      <label>Notes (Optional)</label><textarea id="notes" rows="2" placeholder="Color of car, gate code, floor level..."></textarea>
+      <button type="submit" id="btn">⚡ Request Mobile Rescue</button>
+    </form>
+    <div id="ok"></div>
+  </div>
+  <script>
+    async function submitLead(e) {
+      e.preventDefault();
+      const btn = document.getElementById('btn');
+      btn.disabled = true; btn.textContent = 'Sending to Dispatch...';
+      const r = await fetch('/api/dispatch/leads', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          customer_name: document.getElementById('name').value,
+          phone: document.getElementById('phone').value,
+          location_text: document.getElementById('loc').value,
+          vehicle: document.getElementById('veh').value,
+          service_type: document.getElementById('svc').value,
+          notes: document.getElementById('notes').value
+        })
+      });
+      const d = await r.json();
+      const ok = document.getElementById('ok');
+      ok.style.display = 'block';
+      ok.innerHTML = '<b>⚡ Dispatch Received!</b> (Ticket #' + d.lead_id + ')<br/>Our Houston RE+Volt driver has your location and will call/text you shortly with an ETA.';
+      btn.textContent = 'Request Sent ✓';
+    }
+  </script>
+</body>
+</html>"""
+
+
+@app.get("/dispatch", response_class=HTMLResponse)
+async def dispatch_dashboard():
+    leads = db.list_dispatch_leads(limit=100)
+    new_cnt = sum(1 for l in leads if l["status"] == "new")
+    en_cnt = sum(1 for l in leads if l["status"] == "en_route")
+    done_cnt = sum(1 for l in leads if l["status"] == "completed")
+
+    cards = ""
+    for l in leads:
+        ts = datetime.fromtimestamp(l["created_at"]).strftime("%m/%d %I:%M%p")
+        maps_q = l["location_text"].replace(" ", "+")
+        badge_col = {"new": "#22e56c", "en_route": "#fbbf24", "completed": "#60a5fa", "cancelled": "#ef4444"}.get(l["status"], "#9eb5a7")
+        cards += f"""
+        <div class="lead-card">
+          <div class="lead-top">
+            <div><strong style="font-size:17px">{l['customer_name']}</strong> <span class="muted">• {ts}</span></div>
+            <span class="pill" style="color:{badge_col};border:1px solid {badge_col}">{l['status'].upper()}</span>
+          </div>
+          <div class="lead-info">
+            <div><b>Service:</b> {l['service_type']}</div>
+            <div><b>Vehicle:</b> {l['vehicle']}</div>
+            <div><b>Location:</b> {l['location_text']}</div>
+            <div><b>Phone:</b> <a href="tel:{l['phone']}">{l['phone']}</a></div>
+            {f"<div><b>Notes:</b> {l['notes']}</div>" if l.get('notes') else ""}
+          </div>
+          <div class="actions">
+            <a class="sm-link" href="tel:{l['phone']}">📞 Call</a>
+            <a class="sm-link" href="https://maps.google.com/?q={maps_q}" target="_blank">📍 Google Maps</a>
+            <button class="sm" onclick="setStatus('{l['lead_id']}','en_route')">🚗 En Route</button>
+            <button class="sm" onclick="setStatus('{l['lead_id']}','completed')">✅ Completed</button>
+            <button class="sm" onclick="setStatus('{l['lead_id']}','cancelled')">✕ Cancel</button>
+          </div>
+        </div>"""
+    if not cards:
+        cards = '<div class="lead-card"><span class="muted">No roadside EV leads yet. Share <code>/roadside-request</code> to receive live leads!</span></div>'
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="refresh" content="15" />
+  <title>RE+Volt Roadside EV Dispatch</title>
+  <style>
+    * {{ box-sizing: border-box; }}
+    body {{ font-family: -apple-system, sans-serif; background: #050f0a; color: #f3f8f5; padding: 24px; max-width: 1040px; margin: 0 auto; }}
+    .top {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }}
+    h1 {{ margin: 0; font-size: 24px; }} h1 span {{ color: #22e56c; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 22px; }}
+    .kpi {{ background: #0c1f15; border: 1px solid #1b3d2a; border-radius: 14px; padding: 16px; }}
+    .kpi small {{ color: #8fa899; font-size: 12px; text-transform: uppercase; }}
+    .kpi strong {{ display: block; font-size: 26px; color: #22e56c; margin-top: 4px; }}
+    .btn-primary {{ background: #22e56c; color: #051c0e; padding: 9px 14px; border-radius: 9px; font-weight: 800; text-decoration: none; font-size: 13px; border: none; cursor: pointer; }}
+    .lead-card {{ background: #0c1f15; border: 1px solid #1b3d2a; border-radius: 16px; padding: 18px; margin-bottom: 14px; }}
+    .lead-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
+    .lead-info {{ font-size: 14px; color: #c7d9ce; display: grid; gap: 4px; margin-bottom: 14px; }}
+    .lead-info a {{ color: #22e56c; }}
+    .pill {{ font-size: 11px; padding: 3px 10px; border-radius: 999px; font-weight: 800; }}
+    .actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    button.sm, .sm-link {{ background: #163323; color: #f3f8f5; border: 1px solid #24543a; padding: 7px 11px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer; text-decoration: none; }}
+    button.sm:hover, .sm-link:hover {{ border-color: #22e56c; color: #22e56c; }}
+    .muted {{ color: #7e9688; font-size: 13px; }}
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h1>RE<span>+</span>VOLT Roadside EV Dispatch</h1>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <a class="btn-primary" href="/roadside-request" target="_blank">+ Customer Request Form</a>
+      <a class="btn-primary" href="/admin">← Fleet Dashboard</a>
+    </div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><small>New Leads</small><strong>{new_cnt}</strong></div>
+    <div class="kpi"><small>En Route</small><strong>{en_cnt}</strong></div>
+    <div class="kpi"><small>Completed</small><strong>{done_cnt}</strong></div>
+  </div>
+  {cards}
+  <script>
+    async function setStatus(id, st) {{
+      await fetch('/api/dispatch/leads/' + id + '/status', {{
+        method: 'POST', headers: {{'Content-Type':'application/json'}},
+        body: JSON.stringify({{ status: st }})
+      }});
+      location.reload();
+    }}
+  </script>
+</body>
+</html>"""
+
+
 @app.get("/admin", response_class=HTMLResponse)
-async def admin_dashboard():
+async def admin_dashboard(loc_filter: str = "all"):
     all_rentals = db.list_rentals(limit=500)
     locations = db.list_locations()
     for mid in locations:
@@ -557,12 +758,24 @@ async def admin_dashboard():
 
     station_cards = ""
     now_ts = time.time()
+    filter_pills = f'<a class="sm-link" style="{"border-color:#22e56c;color:#22e56c;" if loc_filter=="all" else ""}" href="/admin">All Locations ({len(manager.cabinets)})</a>'
+    for fmid in manager.cabinets:
+        floc = locations.get(fmid)
+        fname = floc["venue_name"] if floc else fmid
+        active_css = "border-color:#22e56c;color:#22e56c;" if loc_filter == fmid else ""
+        filter_pills += f' <a class="sm-link" style="{active_css}" href="/admin?loc_filter={fmid}">{fname}</a>'
+
     for mid, cab in manager.cabinets.items():
+        if loc_filter != "all" and mid != loc_filter:
+            continue
         ago = int(max(0, now_ts - cab.last_seen))
         ago_str = f"{ago}s ago" if ago < 60 else f"{ago // 60}m ago"
         is_online = cab.online and (cab.simulated or ago < 120)
         tag = "SIM" if cab.simulated else (f"ONLINE • {ago_str}" if is_online else f"OFFLINE • {ago_str}")
         dot = "#22e56c" if is_online else "#ef4444"
+        loc = locations.get(mid)
+        is_enabled = True if not loc else bool(loc.get("enabled", 1))
+        toggle_lbl = "Active ✓" if is_enabled else "Paused"
         slots_html = ""
         for slot, info in sorted(cab.slots.items()):
             lvl = info["level"] if info["present"] else 0
@@ -582,14 +795,13 @@ async def admin_dashboard():
               {btn}
             </div>"""
 
-        loc = locations.get(mid)
         title_html = (
             f'<strong style="font-size:17px">{loc["venue_name"]}</strong> '
             f'<span class="muted">({mid} • {loc["rev_share_pct"]:g}% rev)</span>'
             if loc else f'<strong style="font-size:17px">{mid}</strong>'
         )
         station_cards += f"""
-        <div class="station-card">
+        <div class="station-card" style="{'opacity:0.55;' if not is_enabled else ''}">
           <div class="station-head">
             <div>
               <span class="dot" style="background:{dot}"></span>
@@ -597,6 +809,7 @@ async def admin_dashboard():
               <span class="pill">{tag}</span>
             </div>
             <div class="actions">
+              <button class="sm" onclick="toggleLoc('{mid}')">{toggle_lbl}</button>
               <a class="sm-link" href="/rent/{mid}" target="_blank">QR Page</a>
               <button class="sm" onclick="refreshCab('{mid}')">↻ Refresh</button>
               <button class="sm" onclick="popAll('{mid}')">Pop All</button>
@@ -660,10 +873,12 @@ async def admin_dashboard():
     <h1>RE<span>+</span>VOLT Fleet Dashboard</h1>
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
       <button class="btn-primary" style="border:none;cursor:pointer;" onclick="addLocation()">+ Add Location</button>
+      <a class="btn-primary" href="/dispatch">🚗 EV Dispatch</a>
       <a class="btn-primary" href="/fliers">🖼️ QR Fliers</a>
       <a class="btn-primary" href="/admin/export.csv">⬇ Export CSV</a>
     </div>
   </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px;">{filter_pills}</div>
   <div class="kpis">
     <div class="kpi"><small>Stations Online</small><strong>{online_count} / {len(manager.cabinets)}</strong></div>
     <div class="kpi"><small>Batteries Ready</small><strong>{ready_bats}</strong></div>
@@ -682,6 +897,7 @@ async def admin_dashboard():
     async function refreshCab(mid) {{ await fetch('/api/admin/refresh/' + mid, {{ method: 'POST' }}); setTimeout(() => location.reload(), 800); }}
     async function popAll(mid) {{ if (confirm('Pop ALL 8 batteries on ' + mid + '?')) {{ await fetch('/api/admin/pop-all/' + mid, {{ method: 'POST' }}); location.reload(); }} }}
     async function restartStation(mid) {{ if (confirm('Remote restart ' + mid + '?')) {{ await fetch('/api/admin/restart/' + mid, {{ method: 'POST' }}); alert('Restart sent!'); }} }}
+    async function toggleLoc(mid) {{ await fetch('/api/admin/locations/' + mid + '/toggle', {{ method: 'POST' }}); location.reload(); }}
     async function addLocation() {{
       const machine_id = prompt('Enter Station Machine ID (e.g. WSHP161794793700):');
       if (!machine_id) return;

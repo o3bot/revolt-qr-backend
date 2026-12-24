@@ -43,7 +43,27 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS locations (
                 machine_id TEXT PRIMARY KEY,
                 venue_name TEXT NOT NULL,
-                rev_share_pct REAL NOT NULL DEFAULT 0.0
+                rev_share_pct REAL NOT NULL DEFAULT 0.0,
+                enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        try:
+            conn.execute("ALTER TABLE locations ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+        except sqlite3.OperationalError:
+            pass
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dispatch_leads (
+                lead_id TEXT PRIMARY KEY,
+                created_at REAL NOT NULL,
+                customer_name TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                location_text TEXT NOT NULL,
+                vehicle TEXT NOT NULL,
+                service_type TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new'
             )
             """
         )
@@ -74,7 +94,27 @@ def create_rental_record(rental: Dict[str, Any]) -> None:
             CREATE TABLE IF NOT EXISTS locations (
                 machine_id TEXT PRIMARY KEY,
                 venue_name TEXT NOT NULL,
-                rev_share_pct REAL NOT NULL DEFAULT 0.0
+                rev_share_pct REAL NOT NULL DEFAULT 0.0,
+                enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        try:
+            conn.execute("ALTER TABLE locations ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+        except sqlite3.OperationalError:
+            pass
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dispatch_leads (
+                lead_id TEXT PRIMARY KEY,
+                created_at REAL NOT NULL,
+                customer_name TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                location_text TEXT NOT NULL,
+                vehicle TEXT NOT NULL,
+                service_type TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new'
             )
             """
         )
@@ -131,7 +171,27 @@ def close_rental_record(
             CREATE TABLE IF NOT EXISTS locations (
                 machine_id TEXT PRIMARY KEY,
                 venue_name TEXT NOT NULL,
-                rev_share_pct REAL NOT NULL DEFAULT 0.0
+                rev_share_pct REAL NOT NULL DEFAULT 0.0,
+                enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        try:
+            conn.execute("ALTER TABLE locations ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+        except sqlite3.OperationalError:
+            pass
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dispatch_leads (
+                lead_id TEXT PRIMARY KEY,
+                created_at REAL NOT NULL,
+                customer_name TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                location_text TEXT NOT NULL,
+                vehicle TEXT NOT NULL,
+                service_type TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new'
             )
             """
         )
@@ -166,3 +226,50 @@ def list_locations() -> Dict[str, Dict[str, Any]]:
     with _conn() as conn:
         rows = conn.execute("SELECT * FROM locations ORDER BY venue_name ASC").fetchall()
         return {r["machine_id"]: dict(r) for r in rows}
+
+
+def toggle_location_enabled(machine_id: str) -> int:
+    with _conn() as conn:
+        row = conn.execute("SELECT enabled FROM locations WHERE machine_id = ?", (machine_id,)).fetchone()
+        new_val = 0 if (row and row["enabled"]) else 1
+        conn.execute("UPDATE locations SET enabled = ? WHERE machine_id = ?", (new_val, machine_id))
+        conn.commit()
+        return new_val
+
+
+def create_dispatch_lead(lead: Dict[str, Any]) -> None:
+    with _conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO dispatch_leads (
+                lead_id, created_at, customer_name, phone, location_text,
+                vehicle, service_type, notes, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new')
+            """,
+            (
+                lead["lead_id"],
+                lead["created_at"],
+                lead["customer_name"],
+                lead["phone"],
+                lead["location_text"],
+                lead["vehicle"],
+                lead["service_type"],
+                lead.get("notes", ""),
+            ),
+        )
+        conn.commit()
+
+
+def list_dispatch_leads(limit: int = 100) -> List[Dict[str, Any]]:
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM dispatch_leads ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def update_dispatch_status(lead_id: str, status: str) -> None:
+    with _conn() as conn:
+        conn.execute("UPDATE dispatch_leads SET status = ? WHERE lead_id = ?", (status, lead_id))
+        conn.commit()
