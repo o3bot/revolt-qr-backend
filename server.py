@@ -156,7 +156,9 @@ async def lifespan(app: FastAPI):
     db.init_db()
     if SIMULATE_CABINET:
         manager.register_simulated_station("RV-ST01")
-    tcp_server = await asyncio.start_server(manager.handle_tcp_client, "0.0.0.0", CABINET_TCP_PORT)
+    tcp_server = await asyncio.start_server(
+        manager.handle_tcp_client, "0.0.0.0", CABINET_TCP_PORT, reuse_address=True
+    )
     watcher_task = asyncio.create_task(_buyout_watcher())
     yield
     watcher_task.cancel()
@@ -866,16 +868,20 @@ async def admin_dashboard(loc_filter: str = "all", _=Depends(require_admin)):
           <div class="slot-grid" style="margin-top:14px;">{slots_html}</div>
         </details>"""
 
+    filtered_rentals = [
+        r for r in all_rentals
+        if loc_filter == "all" or r["station_id"] == loc_filter
+    ]
     history_rows = "".join(
         f"<tr>"
         f"<td>{datetime.fromtimestamp(r['started_at']).strftime('%m/%d %I:%M%p')}</td>"
-        f"<td>{r['station_id']}</td>"
-        f"<td><code>{r['battery_id']}</code></td>"
-        f"<td>{r['status']}</td>"
+        f"<td><b>{html.escape(locations[r['station_id']]['venue_name']) if r['station_id'] in locations else html.escape(r['station_id'])}</b></td>"
+        f"<td><code>{html.escape(r['battery_id'])}</code></td>"
+        f"<td>{html.escape(r['status'])}</td>"
         f"<td><b>${(r['final_fee_cents'] or 0)/100:.2f}</b></td>"
         f"<td>{'✅' if r['stripe_captured'] else '⏳'}</td>"
         f"</tr>"
-        for r in all_rentals[:20]
+        for r in filtered_rentals[:20]
     ) or "<tr><td colspan='6' class='muted'>No rentals yet</td></tr>"
 
     return f"""<!DOCTYPE html>
@@ -935,7 +941,7 @@ async def admin_dashboard(loc_filter: str = "all", _=Depends(require_admin)):
   {station_cards}
   <h3 style="margin: 22px 0 10px; font-size: 15px; color: #9eb5a7;">Recent Rentals</h3>
   <table>
-    <tr><th>Time</th><th>Station</th><th>Battery</th><th>Status</th><th>Fee</th><th>Paid</th></tr>
+    <tr><th>Time</th><th>Location</th><th>Battery</th><th>Status</th><th>Fee</th><th>Paid</th></tr>
     {history_rows}
   </table>
   <script>
