@@ -72,10 +72,15 @@ class CabinetState:
 
 
 class WsChargeManager:
-    def __init__(self, on_return_callback: Optional[Callable[[str, str, str], None]] = None):
+    def __init__(
+        self,
+        on_return_callback: Optional[Callable[[str, str, str], None]] = None,
+        allowed_machines: Optional[set[str]] = None,
+    ):
         self.cabinets: Dict[str, CabinetState] = {}
         self.writers: Dict[str, asyncio.StreamWriter] = {}
         self.on_return_callback = on_return_callback
+        self.allowed_machines = allowed_machines or set()
 
     def register_simulated_station(self, machine_id: str = "RV-ST01") -> CabinetState:
         cab = CabinetState(machine_id=machine_id, simulated=True)
@@ -105,6 +110,11 @@ class WsChargeManager:
                         machine_id = sn_raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
                     if not machine_id:
                         machine_id = f"UNKNOWN-{peer[0]}"
+                    if self.allowed_machines and machine_id not in self.allowed_machines:
+                        print(f"[WSCHARGE] Rejected unauthorized machine {machine_id} from {peer}", flush=True)
+                        writer.write(build_packet(0x60, b"\x00"))
+                        await writer.drain()
+                        break
                     print(f"[WSCHARGE] Login 0x60 from {machine_id}", flush=True)
                     self.writers[machine_id] = writer
                     if machine_id not in self.cabinets:

@@ -10,18 +10,22 @@ Features:
 
 import asyncio
 import csv
+import html
 import io
 import math
 import os
+import secrets
 import time
 import uuid
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Dict
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -39,6 +43,35 @@ EXTRA_HOUR_CENTS = int(os.getenv("EXTRA_HOUR_CENTS", "300"))        # +$3.00 per
 BUYOUT_24H_CENTS = int(os.getenv("BUYOUT_24H_CENTS", "4500"))       # $45.00 if not returned in 24h
 CABINET_TCP_PORT = int(os.getenv("CABINET_TCP_PORT", "9000"))
 SIMULATE_CABINET = os.getenv("SIMULATE_CABINET", "true").lower() == "true"
+ADMIN_USER = os.getenv("ADMIN_USER", "admin").strip()
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "revolt2026").strip()
+ALLOWED_MACHINES = {m.strip() for m in os.getenv("ALLOWED_MACHINES", "").split(",") if m.strip()}
+
+security = HTTPBasic()
+_RATE_BUCKETS: Dict[str, deque] = defaultdict(deque)
+
+
+def require_admin(creds: HTTPBasicCredentials = Depends(security)):
+    ok_u = secrets.compare_digest(creds.username, ADMIN_USER)
+    ok_p = secrets.compare_digest(creds.password, ADMIN_PASSWORD)
+    if not (ok_u and ok_p):
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return creds.username
+
+
+def check_rate_limit(request: Request, max_per_min: int = 12):
+    ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    q = _RATE_BUCKETS[ip]
+    while q and now - q[0] > 60:
+        q.popleft()
+    if len(q) >= max_per_min:
+        raise HTTPException(status_code=429, detail="Too many requests, please wait a minute")
+    q.append(now)
 
 stripe = None
 if STRIPE_SECRET_KEY:
@@ -112,7 +145,10 @@ async def _buyout_watcher():
         await asyncio.sleep(300)
 
 
-manager = WsChargeManager(on_return_callback=handle_battery_return)
+manager = WsChargeManager(
+    on_return_callback=handle_battery_return,
+    allowed_machines=ALLOWED_MACHINES,
+)
 
 
 @asynccontextmanager
@@ -329,7 +365,8 @@ async def mobile_checkout_page(station_id: str):
 
 
 @app.post("/api/prepare-hold/{station_id}")
-async def prepare_hold(station_id: str):
+async def prepare_hold(station_id: str, request: Request):
+    check_rate_limit(request, max_per_min=12)
     cab = manager.cabinets.get(station_id)
     if not cab or not cab.pick_best_slot(min_level=80):
         raise HTTPException(status_code=409, detail="No charged batteries available")
@@ -381,7 +418,7 @@ async def confirm_eject(station_id: str, body: ConfirmEjectBody):
 
 
 @app.post("/api/simulate-return/{station_id}/{slot}")
-async def simulate_return(station_id: str, slot: str):
+async def simulate_return(station_id: str, slot: str, _=Depends(require_admin)):
     res = manager.simulate_return(station_id, slot.zfill(2))
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error"))
@@ -389,7 +426,7 @@ async def simulate_return(station_id: str, slot: str):
 
 
 @app.post("/api/admin/force-eject/{station_id}/{slot}")
-async def admin_force_eject(station_id: str, slot: str):
+async def admin_force_eject(station_id: str, slot: str, _=Depends(require_admin)):
     res = await manager.eject_battery(station_id, slot.zfill(2), force=True)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error"))
@@ -397,7 +434,7 @@ async def admin_force_eject(station_id: str, slot: str):
 
 
 @app.post("/api/admin/pop-all/{station_id}")
-async def admin_pop_all(station_id: str):
+async def admin_pop_all(station_id: str, _=Depends(require_admin)):
     cab = manager.cabinets.get(station_id)
     if not cab:
         raise HTTPException(status_code=404, detail="Station not found")
@@ -413,7 +450,7 @@ async def admin_pop_all(station_id: str):
 
 
 @app.post("/api/admin/restart/{station_id}")
-async def admin_restart(station_id: str):
+async def admin_restart(station_id: str, _=Depends(require_admin)):
     cab = manager.cabinets.get(station_id)
     if not cab:
         raise HTTPException(status_code=404, detail="Station not found")
@@ -427,7 +464,7 @@ async def admin_restart(station_id: str):
 
 
 @app.post("/api/admin/refresh/{station_id}")
-async def admin_refresh(station_id: str):
+async def admin_refresh(station_id: str, _=Depends(require_admin)):
     cab = manager.cabinets.get(station_id)
     if not cab:
         raise HTTPException(status_code=404, detail="Station not found")
@@ -440,7 +477,7 @@ async def admin_refresh(station_id: str):
 
 
 @app.get("/admin/export.csv", response_class=PlainTextResponse)
-async def export_rentals_csv():
+async def export_rentals_csv(_=Depends(require_admin)):
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
@@ -468,7 +505,7 @@ async def export_rentals_csv():
 
 
 @app.post("/api/admin/locations")
-async def admin_add_location(body: AddLocationBody):
+async def admin_add_location(body: AddLocationBody, _=Depends(require_admin)):
     mid = body.machine_id.strip()
     if not mid or not body.venue_name.strip():
         raise HTTPException(status_code=400, detail="Machine ID and Venue Name are required")
@@ -485,13 +522,14 @@ async def admin_add_location(body: AddLocationBody):
 
 
 @app.post("/api/admin/locations/{machine_id}/toggle")
-async def admin_toggle_location(machine_id: str):
+async def admin_toggle_location(machine_id: str, _=Depends(require_admin)):
     new_val = db.toggle_location_enabled(machine_id)
     return {"ok": True, "machine_id": machine_id, "enabled": bool(new_val)}
 
 
 @app.post("/api/dispatch/leads")
-async def create_dispatch_lead_api(body: DispatchLeadBody):
+async def create_dispatch_lead_api(body: DispatchLeadBody, request: Request):
+    check_rate_limit(request, max_per_min=8)
     lead = {
         "lead_id": uuid.uuid4().hex[:8],
         "created_at": time.time(),
@@ -507,7 +545,7 @@ async def create_dispatch_lead_api(body: DispatchLeadBody):
 
 
 @app.post("/api/dispatch/leads/{lead_id}/status")
-async def update_dispatch_status_api(lead_id: str, body: DispatchStatusBody):
+async def update_dispatch_status_api(lead_id: str, body: DispatchStatusBody, _=Depends(require_admin)):
     if body.status not in {"new", "en_route", "completed", "cancelled"}:
         raise HTTPException(status_code=400, detail="Invalid status")
     db.update_dispatch_status(lead_id, body.status)
@@ -648,7 +686,7 @@ async def roadside_request_page():
 
 
 @app.get("/dispatch", response_class=HTMLResponse)
-async def dispatch_dashboard():
+async def dispatch_dashboard(_=Depends(require_admin)):
     leads = db.list_dispatch_leads(limit=100)
     new_cnt = sum(1 for l in leads if l["status"] == "new")
     en_cnt = sum(1 for l in leads if l["status"] == "en_route")
@@ -659,21 +697,27 @@ async def dispatch_dashboard():
         ts = datetime.fromtimestamp(l["created_at"]).strftime("%m/%d %I:%M%p")
         maps_q = l["location_text"].replace(" ", "+")
         badge_col = {"new": "#22e56c", "en_route": "#fbbf24", "completed": "#60a5fa", "cancelled": "#ef4444"}.get(l["status"], "#9eb5a7")
+        cname = html.escape(l["customer_name"])
+        cphone = html.escape(l["phone"])
+        cloc = html.escape(l["location_text"])
+        cveh = html.escape(l["vehicle"])
+        csvc = html.escape(l["service_type"])
+        cnotes = html.escape(l.get("notes", ""))
         cards += f"""
         <div class="lead-card">
           <div class="lead-top">
-            <div><strong style="font-size:17px">{l['customer_name']}</strong> <span class="muted">• {ts}</span></div>
+            <div><strong style="font-size:17px">{cname}</strong> <span class="muted">• {ts}</span></div>
             <span class="pill" style="color:{badge_col};border:1px solid {badge_col}">{l['status'].upper()}</span>
           </div>
           <div class="lead-info">
-            <div><b>Service:</b> {l['service_type']}</div>
-            <div><b>Vehicle:</b> {l['vehicle']}</div>
-            <div><b>Location:</b> {l['location_text']}</div>
-            <div><b>Phone:</b> <a href="tel:{l['phone']}">{l['phone']}</a></div>
-            {f"<div><b>Notes:</b> {l['notes']}</div>" if l.get('notes') else ""}
+            <div><b>Service:</b> {csvc}</div>
+            <div><b>Vehicle:</b> {cveh}</div>
+            <div><b>Location:</b> {cloc}</div>
+            <div><b>Phone:</b> <a href="tel:{cphone}">{cphone}</a></div>
+            {f"<div><b>Notes:</b> {cnotes}</div>" if cnotes else ""}
           </div>
           <div class="actions">
-            <a class="sm-link" href="tel:{l['phone']}">📞 Call</a>
+            <a class="sm-link" href="tel:{cphone}">📞 Call</a>
             <a class="sm-link" href="https://maps.google.com/?q={maps_q}" target="_blank">📍 Google Maps</a>
             <button class="sm" onclick="setStatus('{l['lead_id']}','en_route')">🚗 En Route</button>
             <button class="sm" onclick="setStatus('{l['lead_id']}','completed')">✅ Completed</button>
@@ -739,7 +783,7 @@ async def dispatch_dashboard():
 
 
 @app.get("/admin", response_class=HTMLResponse)
-async def admin_dashboard(loc_filter: str = "all"):
+async def admin_dashboard(loc_filter: str = "all", _=Depends(require_admin)):
     all_rentals = db.list_rentals(limit=500)
     locations = db.list_locations()
     for mid in locations:
@@ -796,9 +840,9 @@ async def admin_dashboard(loc_filter: str = "all"):
             </div>"""
 
         title_html = (
-            f'<strong style="font-size:17px">{loc["venue_name"]}</strong> '
-            f'<span class="muted">({mid} • {loc["rev_share_pct"]:g}% rev)</span>'
-            if loc else f'<strong style="font-size:17px">{mid}</strong>'
+            f'<strong style="font-size:17px">{html.escape(loc["venue_name"])}</strong> '
+            f'<span class="muted">({html.escape(mid)} • {loc["rev_share_pct"]:g}% rev)</span>'
+            if loc else f'<strong style="font-size:17px">{html.escape(mid)}</strong>'
         )
         station_cards += f"""
         <div class="station-card" style="{'opacity:0.55;' if not is_enabled else ''}">
