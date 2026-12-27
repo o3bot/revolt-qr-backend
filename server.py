@@ -278,19 +278,19 @@ async def mobile_checkout_page(station_id: str):
       <div><span>First 30 Minutes</span><b>{p30}</b></div>
       <div><span>Up to 1 Hour</span><b>{p1h}</b></div>
       <div><span>Each Additional Hour</span><b>+{p_ext} / hr</b></div>
-      <div><span>Not Returned in 24h</span><b>{buyout} buyout</b></div>
-      <div><span>Refundable Hold</span><b>{hold}</b></div>
     </div>
 
     <div id="payment-element">Loading Stripe Checkout...</div>
 
     <button id="payBtn" disabled onclick="authorizeAndUnlock()">
-      ⚡ Authorize {hold} Hold &amp; Unlock Battery
+      ⚡ Unlock Battery — {p30} to Start
     </button>
     <div id="result"></div>
     <div class="foot">
+      Apple Pay • Google Pay • Visa • Mastercard<br/>
       Built-in iPhone &amp; USB-C cables • Return to any RE+Volt station<br/>
-      24/7 Support: chargingrevolt@gmail.com • <a href="/admin">Operator Dashboard</a>
+      <span style="opacity:0.75;">Temporary refundable hold released on return • {buyout} if unreturned after 24h</span><br/>
+      24/7 Support: chargingrevolt@gmail.com
     </div>
   </div>
 
@@ -337,7 +337,7 @@ async def mobile_checkout_page(station_id: str):
         resBox.style.display = 'block';
         resBox.innerHTML = '<b>Payment Error:</b> ' + error.message;
         payBtn.disabled = false;
-        payBtn.textContent = '⚡ Authorize {hold} Hold & Unlock Battery';
+        payBtn.textContent = '⚡ Unlock Battery — {p30} to Start';
         return;
       }}
 
